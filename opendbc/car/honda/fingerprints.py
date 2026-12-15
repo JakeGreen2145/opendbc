@@ -997,6 +997,7 @@ FW_VERSIONS = {
     ],
     (Ecu.vsa, 0x18da28f1, None): [
       b'57114-T2G-A040\x00\x00',
+      b'57114+T2G+A040\x00\x00',
     ],
   },
   CAR.ACURA_ILX: {
