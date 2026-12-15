@@ -324,6 +324,56 @@ class TestHondaNidecPcmAltSafety(TestHondaNidecPcmSafety):
     return self.packer.make_can_msg_safety("SCM_BUTTONS", bus, values)
 
 
+class TestHondaNidecCameralessAngleSafety(TestHondaNidecPcmAltSafety):
+  """
+    Covers camera-less Honda Nidec (9G Accord EX-L) with Showa L210 v3 Angle-ATM 0xE4 steering
+  """
+  DBC = "honda_accord_9g_exl_can_generated"
+
+  SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.NIDEC_CAMERALESS_ANGLE
+  TX_MSGS = [[0xE4, 0], [0x1FA, 0], [0x30C, 0], [0x33D, 0]]
+  RELAY_MALFUNCTION_ADDRS = {}
+  FWD_BLACKLISTED_ADDRS = {}
+
+  def _send_l210_angle_msg(self, angle_deg, active, boost_d3=0x00, mode_override=None, raw_override=None):
+    raw = raw_override if raw_override is not None else (int(round(-angle_deg * 10.0)) if active else 0)
+    mode = mode_override if mode_override is not None else (0x4C if active else 0x0D)
+    dat = bytes([(raw >> 8) & 0xFF, raw & 0xFF, mode & 0xFF, boost_d3 & 0xFF, 0x00])
+    return common.make_msg(0, 0xE4, dat=dat)
+
+  def test_steer_safety_check(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      # Standby (0x0D) with zero angle and boost off is always allowed
+      self.assertTrue(self._tx(self._send_l210_angle_msg(0.0, False)))
+      # Standby with nonzero angle or nonzero boost is always rejected
+      self.assertFalse(self._tx(self._send_l210_angle_msg(0.0, False, raw_override=10)))
+      self.assertFalse(self._tx(self._send_l210_angle_msg(0.0, False, boost_d3=0xC0)))
+      # Active (0x4C) is only allowed while controls_allowed is True
+      self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(15.0, True)))
+      self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(0.0, True)))
+      # Valid V13-BOOST arbiter command (0xC0..0xC3) allowed when active; raw bypass (0xA0) always blocked
+      self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(5.0, True, boost_d3=0xC3)))
+      self.assertFalse(self._tx(self._send_l210_angle_msg(5.0, True, boost_d3=0xA1)))
+      # Invalid mode byte (e.g., torque-mode 0x80) always rejected
+      self.assertFalse(self._tx(self._send_l210_angle_msg(0.0, True, mode_override=0x80)))
+
+  def test_alt_steer_safety_check(self):
+    # 0x194 is not whitelisted in camera-less L210 mode
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(common.make_msg(0, 0x194, dat=b'\x00\x00\x00\x00')))
+
+  def test_fwd_hook(self):
+    # Forwarding is disabled on single-bus camera-less setup
+    for bus in range(3):
+      self.assertEqual(-1, self.safety.safety_fwd_hook(bus, 0x1FA))
+      self.assertEqual(-1, self.safety.safety_fwd_hook(bus, 0xE4))
+
+  def test_honda_fwd_brake_latching(self):
+    # No bus-2 stock camera exists in camera-less mode
+    pass
+
+
 # ********************* Honda Bosch **********************
 
 

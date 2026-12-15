@@ -107,6 +107,9 @@ class CarController(CarControllerBase):
     self.gas = 0.0
     self.brake = 0.0
     self.last_torque = 0.0
+    self.last_angle = 0.0
+    self.angle_l210 = bool(CP.flags & HondaFlags.NIDEC_ANGLE_L210)
+    self.e4_counter = 0
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -149,7 +152,15 @@ class CarController(CarControllerBase):
         can_sends.append(make_tester_present_msg(0x18DAB0F1, 1, suppress_response=True))
 
     # Send steering command.
-    can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
+    if self.angle_l210:
+      if CC.latActive:
+        self.last_angle = float(rate_limit(actuators.steeringAngleDeg, self.last_angle, -0.30, 0.30))
+      else:
+        self.last_angle = float(CS.out.steeringAngleDeg)
+      can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, CC.latActive, self.e4_counter))
+      self.e4_counter = (self.e4_counter + 1) & 3
+    else:
+      can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
 
     # wind brake from air resistance decel at high speed
     wind_brake = np.interp(CS.out.vEgo, [0.0, 2.3, 35.0], [0.001, 0.002, 0.15])
@@ -220,7 +231,8 @@ class CarController(CarControllerBase):
         can_sends.append(hondacan.create_acc_hud(self.packer, self.CAN.pt, self.CP, CC.enabled, pcm_speed, pcm_accel,
                                                  hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud))
 
-      steering_available = CS.out.cruiseState.available and CS.out.vEgo > max(self.params.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
+      min_steer_speed = 0.0 if self.CP.steerAtStandstill else max(self.params.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
+      steering_available = CS.out.cruiseState.available and CS.out.vEgo >= min_steer_speed
       can_sends.extend(hondacan.create_lkas_hud(self.packer, self.CAN.lkas, self.CP, hud_control, CC.latActive,
                                                 steering_available, alert_steer_required, CS.lkas_hud))
 
@@ -241,6 +253,8 @@ class CarController(CarControllerBase):
     new_actuators.brake = self.brake
     new_actuators.torque = self.last_torque
     new_actuators.torqueOutputCan = apply_torque
+    if self.angle_l210:
+      new_actuators.steeringAngleDeg = self.last_angle
 
     self.frame += 1
     return new_actuators, can_sends

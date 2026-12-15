@@ -67,7 +67,7 @@ class CarInterface(CarInterfaceBase):
     if 0x184 in fingerprint[CAN.pt]:
       ret.flags |= HondaFlags.HYBRID.value
 
-    if all(msg not in fingerprint[CAN.pt] for msg in (0x191, 0x1A3)):
+    if all(msg not in fingerprint[CAN.pt] for msg in (0x188, 0x191, 0x1A3)):
       ret.transmissionType = TransmissionType.manual
     elif 0x191 in fingerprint[CAN.pt] and candidate != CAR.ACURA_RDX:
       # Traditional CVTs, gearshift position in GEARBOX_CVT
@@ -108,6 +108,13 @@ class CarInterface(CarInterfaceBase):
 
     elif candidate == CAR.HONDA_ACCORD:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.6], [0.18]]
+
+    elif candidate == CAR.HONDA_ACCORD_9G:
+      ret.radarUnavailable = True  # no factory radar/sonar; radard consumes openpilot vision leads
+      ret.steerControlType = structs.CarParams.SteerControlType.angle
+      ret.steerAtStandstill = True
+      ret.minSteerSpeed = 0.
+      ret.steerActuatorDelay = 0.1
 
     elif candidate == CAR.ACURA_ILX:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
@@ -192,11 +199,13 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.RADARLESS.value
     if ret.flags & HondaFlags.BOSCH_CANFD:
       ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.BOSCH_CANFD.value
+    if ret.flags & (HondaFlags.NIDEC_CAMERALESS | HondaFlags.NIDEC_ANGLE_L210):
+      ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.NIDEC_CAMERALESS_ANGLE.value
 
     # min speed to enable ACC. if car can do stop and go, then set enabling speed
     # to a negative value, so it won't matter. Otherwise, add 0.5 mph margin to not
     # conflict with PCM acc
-    ret.autoResumeSng = bool(ret.flags & HondaFlags.BOSCH) or candidate == CAR.HONDA_CIVIC
+    ret.autoResumeSng = bool(ret.flags & HondaFlags.BOSCH) or candidate in (CAR.HONDA_CIVIC, CAR.HONDA_ACCORD_9G)
     if ret.autoResumeSng:
       ret.minEnableSpeed = -1.
     elif candidate == CAR.HONDA_ODYSSEY_TWN:
