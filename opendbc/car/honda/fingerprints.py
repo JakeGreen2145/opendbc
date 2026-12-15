@@ -990,7 +990,6 @@ FW_VERSIONS = {
   },
   CAR.HONDA_ACCORD_9G: {
     (Ecu.engine, 0x18da0ef1, None): [
-      b'37805-5G0-A580\x00\x00',
       b'37805-5G0-A58A\x00\x00',
     ],
     (Ecu.eps, 0x18da30f1, None): [
@@ -998,7 +997,6 @@ FW_VERSIONS = {
     ],
     (Ecu.vsa, 0x18da28f1, None): [
       b'57114-T2G-A040\x00\x00',
-      b'57114+T2G+A040\x00\x00',
     ],
   },
   CAR.ACURA_ILX: {
