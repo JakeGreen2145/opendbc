@@ -25,6 +25,7 @@ class CarControllerParams:
 
   NIDEC_MAX_ACCEL_V = [0.5, 2.4, 1.4, 0.6]
   NIDEC_MAX_ACCEL_BP = [0.0, 4.0, 10., 20.]
+  NIDEC_ACCORD_9G_MAX_ACCEL_V = [0.5, 1.7, 1.1, 0.6]
 
   NIDEC_GAS_MAX = 198  # 0xc6
   NIDEC_BRAKE_MAX = 1024 // 4

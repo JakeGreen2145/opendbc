@@ -173,7 +173,10 @@ class CarController(CarControllerBase):
     # wind brake from air resistance decel at high speed
     wind_brake = np.interp(CS.out.vEgo, [0.0, 2.3, 35.0], [0.001, 0.002, 0.15])
     # all of this is only relevant for HONDA NIDEC
-    max_accel = np.interp(CS.out.vEgo, self.params.NIDEC_MAX_ACCEL_BP, self.params.NIDEC_MAX_ACCEL_V)
+    max_accel_v = (self.params.NIDEC_ACCORD_9G_MAX_ACCEL_V
+                   if self.CP.carFingerprint == CAR.HONDA_ACCORD_9G
+                   else self.params.NIDEC_MAX_ACCEL_V)
+    max_accel = np.interp(CS.out.vEgo, self.params.NIDEC_MAX_ACCEL_BP, max_accel_v)
     # TODO this 1.44 is just to maintain previous behavior
     pcm_speed_BP = [-wind_brake,
                     -wind_brake * (3 / 4),
@@ -197,7 +200,8 @@ class CarController(CarControllerBase):
                      np.clip(CS.out.vEgo + 2.0, 0.0, 100.0),
                      np.clip(CS.out.vEgo + 5.0, 0.0, 100.0)]
       pcm_speed = float(np.interp(gas - brake, pcm_speed_BP, pcm_speed_V))
-      pcm_accel = int(np.clip((accel / 1.44) / max_accel, 0.0, 1.0) * self.params.NIDEC_GAS_MAX)
+      accel_div = 1.0 if self.CP.carFingerprint == CAR.HONDA_ACCORD_9G else 1.44
+      pcm_accel = int(np.clip((accel / accel_div) / max_accel, 0.0, 1.0) * self.params.NIDEC_GAS_MAX)
       if (self.CP.flags & HondaFlags.NIDEC_CAMERALESS) and (gas <= 0.0 or self.brake_last > 0.0):
         pcm_accel = 0
 
