@@ -35,13 +35,14 @@ class TestAccord9G(unittest.TestCase):
     self.assertFalse(self.ci.CP.flags & HondaFlags.HYBRID)
     self.assertFalse(self.ci.CP_SP.enableGasInterceptor)
     self.ci.update([])  # Register the signals read by CarState before delivering frames.
-    for i, fault in enumerate((False, True, False), 1):
+    # Single-frame transient ANGLE_FAULT is debounced; 3+ consecutive frames raise steerFaultTemporary
+    for i, (fault, expect) in enumerate(((False, False), (True, False), (True, False), (True, True), (False, False)), 1):
       msgs = [self.packer.make_can_msg('GEARBOX_AUTO', 0, {'GEAR_SHIFTER': 8}),
               self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'ANGLE_FAULT': fault}),
               self.packer.make_can_msg('SCM_FEEDBACK', 0, {'LEFT_BLINKER': 1})]
       cs, _ = self.ci.update([(i * 20_000_000, msgs)])
       self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.drive)
-      self.assertEqual(cs.steerFaultTemporary, fault)
+      self.assertEqual(cs.steerFaultTemporary, expect)
       self.assertTrue(cs.leftBlinker)
 
   def test_braking_and_steering(self):
@@ -59,6 +60,11 @@ class TestAccord9G(unittest.TestCase):
     self.assertEqual(frames[0x30C][:3], bytes(3))  # PCM speed and gas
     self.assertGreater(actuators.steeringAngleDeg, 0.)
     self.assertLess(actuators.steeringAngleDeg, cc.actuators.steeringAngleDeg)
-    self.assertEqual(frames[0xE4][2:4], b'\x4c\xc1')
-    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 110_000_000)
+    # Below 12 m/s Lever A stays off (0x00) to avoid 6-10 m/s torsion-bar resonance
+    self.assertEqual(frames[0xE4][2:4], b'\x4c\x00')
+    # Above 12 m/s Lever A (0xC1) turns on
+    self.ci.CS.out.vEgo = 15.
+    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 110_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
+    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 120_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
