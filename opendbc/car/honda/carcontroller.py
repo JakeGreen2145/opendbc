@@ -181,35 +181,41 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
       # Auto-recover if EPS soft-rebooted back to ACTIVE_MODE==0: 15bD requires ~630 ms
       # of 0x0D standby to re-latch Angle Mode (mod=1), otherwise MADS 0x4C deadlocks in rsn=2.
       eff_lat_active = bool(CC.latActive) and not (CS.eps_cal_seen and CS.eps_active_mode == 0)
+      act_angle = float(CS.out.steeringAngleDeg)
       if eff_lat_active:
-        if CS.out.vEgo < 0.3 or CS.out.steeringPressed or (CS.eps_cal_seen and not CS.eps_angle_armed):
-          # Freeze/track actual steering angle at standstill, during driver override, or while re-arming
+        # Only snap last_angle directly to actual angle while EPS angle loop is NOT armed
+        # (re-arming / EPS override). While armed & sending 0x4C, NEVER snap on a 1-frame
+        # steeringPressed spike — 15bD's rate-limit monitor (0x377C4) faults rsn=4 on >3.5 deg jumps.
+        if CS.eps_cal_seen and not CS.eps_angle_armed:
           self.angle_trim = 0.0
-          self.last_angle = float(CS.out.steeringAngleDeg)
+          self.last_angle = act_angle
         else:
-          # Gentle, bounded outer-loop integral trim (vEgo > 12 m/s, hands-off) to eliminate
-          # steady-state EPS P-droop in highway curves without exciting low-speed column resonance.
-          if CS.out.vEgo > 12.0 and not CS.out.steeringPressed:
-            err = actuators.steeringAngleDeg - CS.out.steeringAngleDeg
-            if abs(err) > 0.8:
-              self.angle_trim = float(np.clip(self.angle_trim + 0.4 * err * DT_CTRL, -5.0, 5.0))
-            if abs(actuators.steeringAngleDeg) < 2.0:
-              self.angle_trim *= 0.995
-          else:
-            self.angle_trim *= 0.95
           # Fast enough for low-speed intersection turns (100 deg/s @ 0.5 m/s), smooth 30 deg/s >= 10 m/s
           max_step = float(np.interp(CS.out.vEgo, [0.5, 4.0, 10.0], [1.0, 0.50, 0.30]))
-          target_angle = actuators.steeringAngleDeg + self.angle_trim
+          if CS.out.vEgo < 0.3 or CS.out.steeringPressed:
+            # Smoothly track actual steering angle at standstill or driver torque without tripping rsn=4
+            self.angle_trim = 0.0
+            target_angle = act_angle
+          else:
+            # Gentle, bounded outer-loop integral trim (vEgo > 12 m/s, hands-off) to eliminate
+            # steady-state EPS P-droop in highway curves without exciting low-speed column resonance.
+            if CS.out.vEgo > 12.0:
+              err = actuators.steeringAngleDeg - act_angle
+              if abs(err) > 0.8:
+                self.angle_trim = float(np.clip(self.angle_trim + 0.4 * err * DT_CTRL, -5.0, 5.0))
+              if abs(actuators.steeringAngleDeg) < 2.0:
+                self.angle_trim *= 0.995
+            else:
+              self.angle_trim *= 0.95
+            # Bound target within +-20 deg of actual wheel angle so 0xE4 never runs 40 deg ahead
+            # and winds 6a4_out up to 27k into fast anti-stall / R3 brownout soft-reboot.
+            target_angle = float(np.clip(actuators.steeringAngleDeg + self.angle_trim, act_angle - 20.0, act_angle + 20.0))
           self.last_angle = float(rate_limit(target_angle, self.last_angle, -max_step, max_step))
       else:
         self.angle_trim = 0.0
-        self.last_angle = float(CS.out.steeringAngleDeg)
-      # Enable V13-BOOST Lever A (0xC1) above 3 m/s for full curve authority; cycle read-only
-      # 0x6A5 telemetry modes (0=HEADROOM, 2=MIX INPUTS, 4=PID TERMS) every 3 s for 16.7 Hz buzz diagnosis.
-      if self.frame % 300 == 10:
-        boost_d3 = (0xB0, 0xB2, 0xB4)[(self.frame // 300) % 3]
-      else:
-        boost_d3 = 0xC1 if (eff_lat_active and CS.out.vEgo > 3.0) else 0x00
+        self.last_angle = act_angle
+      # Enable V13-BOOST Lever A (0xC1) above 3 m/s for full curve authority
+      boost_d3 = 0xC1 if (eff_lat_active and CS.out.vEgo > 3.0) else 0x00
       can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, eff_lat_active, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:

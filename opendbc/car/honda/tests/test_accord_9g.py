@@ -60,16 +60,30 @@ class TestAccord9G(unittest.TestCase):
     self.assertEqual(frames[0x30C][:3], bytes(3))  # PCM speed and gas
     self.assertGreater(actuators.steeringAngleDeg, 0.)
     self.assertLess(actuators.steeringAngleDeg, cc.actuators.steeringAngleDeg)
-    # Below 3 m/s Lever A stays off (0x00); above 3 m/s Lever A (0xC1) turns on; frame 10 sends 0xB0 telem sel
-    self.assertEqual(frames[0xE4][2:4], b'\x4c\xb0')
-    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 110_000_000)
-    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
-    # If EPS soft-reboots to ACTIVE_MODE==0, controller sends 0x0D standby to auto-recover
+    # Above 3 m/s Lever A (0xC1) turns on; below 3 m/s Lever A stays off (0x00)
+    self.assertEqual(frames[0xE4][2:4], b'\x4c\xc1')
+    # Large desired angle is bounded within +-20 deg of actual angle (prevents windup / R3 brownout)
+    self.ci.CS.out.vEgo = 2.0
+    self.ci.CS.out.steeringAngleDeg = -20.0
     self.ci.CS.eps_cal_seen = True
+    self.ci.CS.eps_active_mode = 1
+    self.ci.CS.eps_angle_armed = True
+    cc.actuators.steeringAngleDeg = -90.0
+    for i in range(60):
+      actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), (12 + i) * 10_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\x00')
+    self.assertAlmostEqual(actuators.steeringAngleDeg, -40.0, places=2)
+    # Single-frame steeringPressed spike while armed must rate-limit smoothly (never jump >max_step & trip rsn=4)
+    prev_ang = actuators.steeringAngleDeg
+    self.ci.CS.out.steeringPressed = True
+    actuators, _ = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 730_000_000)
+    self.assertLessEqual(abs(actuators.steeringAngleDeg - prev_ang), 1.05)
+    self.ci.CS.out.steeringPressed = False
+    # If EPS soft-reboots to ACTIVE_MODE==0, controller sends 0x0D standby to auto-recover
     self.ci.CS.eps_active_mode = 0
-    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 120_000_000)
+    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 740_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
     self.ci.CS.eps_active_mode = 1
     self.ci.CS.eps_angle_armed = True
-    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 130_000_000)
+    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 750_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
