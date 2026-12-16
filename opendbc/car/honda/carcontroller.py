@@ -171,26 +171,26 @@ class CarController(CarControllerBase):
           self.angle_trim = 0.0
           self.last_angle = float(CS.out.steeringAngleDeg)
         else:
-          # Gentle, bounded outer-loop integral trim (vEgo > 5 m/s, hands-off) to eliminate
-          # steady-state EPS P-droop in highway curves without increasing inner-loop gain.
-          if CS.out.vEgo > 5.0 and not CS.out.steeringPressed:
+          # Gentle, bounded outer-loop integral trim (vEgo > 12 m/s, hands-off) to eliminate
+          # steady-state EPS P-droop in highway curves without exciting 6-10 m/s column resonance.
+          if CS.out.vEgo > 12.0 and not CS.out.steeringPressed:
             err = actuators.steeringAngleDeg - CS.out.steeringAngleDeg
-            if abs(err) > 0.3:
-              self.angle_trim = float(np.clip(self.angle_trim + 1.0 * err * DT_CTRL, -6.0, 6.0))
+            if abs(err) > 0.8:
+              self.angle_trim = float(np.clip(self.angle_trim + 0.4 * err * DT_CTRL, -5.0, 5.0))
             if abs(actuators.steeringAngleDeg) < 2.0:
               self.angle_trim *= 0.995
           else:
             self.angle_trim *= 0.95
-          # Smooth speed-tapered angle rate limit: 50 deg/s in low-speed turns -> 30 deg/s on highway
-          max_step = float(np.interp(CS.out.vEgo, [8.0, 15.0, 25.0], [0.50, 0.40, 0.30]))
+          # Keep 30 deg/s slew rate above 4 m/s (Drive 4 proved 0.30 deg/frame eliminates 6-10 m/s buzz)
+          max_step = float(np.interp(CS.out.vEgo, [2.0, 4.0], [0.40, 0.30]))
           target_angle = actuators.steeringAngleDeg + self.angle_trim
           self.last_angle = float(rate_limit(target_angle, self.last_angle, -max_step, max_step))
       else:
         self.angle_trim = 0.0
         self.last_angle = float(CS.out.steeringAngleDeg)
-      # Enable V13-BOOST Lever A (0xC1) only above 6 m/s (~13 mph): full curve authority at speed,
-      # while allowing 15bD's held-angle derate to soften low-speed creep/start-from-stop stiction.
-      boost_d3 = 0xC1 if (CC.latActive and CS.out.vEgo > 6.0) else 0x00
+      # Enable V13-BOOST Lever A (0xC1) only above 12 m/s (~27 mph): full curve authority at speed,
+      # while keeping 15bD's held-angle damping active below 12 m/s where stock assist gain is high.
+      boost_d3 = 0xC1 if (CC.latActive and CS.out.vEgo > 12.0) else 0x00
       can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, CC.latActive, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:
