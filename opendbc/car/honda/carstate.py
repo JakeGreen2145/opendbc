@@ -108,7 +108,10 @@ class CarState(CarStateBase):
       # On L210 angle mode, NO_TORQUE_ALERT_1 is also raised during strong driver torque override;
       # avoid dropping/re-engaging 0xE4 mid-maneuver.
       if self.CP.flags & HondaFlags.NIDEC_ANGLE_L210:
-        ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_1", "NO_TORQUE_ALERT_2")
+        ret.steerFaultTemporary = (
+          steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_1", "NO_TORQUE_ALERT_2")
+          or bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_FAULT"])
+        )
       else:
         ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
 
@@ -231,8 +234,11 @@ class CarState(CarStateBase):
     return ret
 
   def get_can_parsers(self, CP):
+    # EPS_CAL_STATUS (0x6A4) is emitted at 50 Hz by L210 Angle-ATM firmware; ignore_alive
+    # avoids false canError on stock/synthetic buses while catching ANGLE_FAULT immediately.
+    pt_messages = [("EPS_CAL_STATUS", float("nan"))] if (CP.flags & HondaFlags.NIDEC_ANGLE_L210) else []
     parsers = {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).pt),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).pt),
     }
     if not (CP.flags & HondaFlags.NIDEC_CAMERALESS):
       parsers[Bus.cam] = CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).camera)
