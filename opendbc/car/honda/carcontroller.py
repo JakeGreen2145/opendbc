@@ -158,13 +158,13 @@ class CarController(CarControllerBase):
     # Send steering command.
     if self.angle_l210:
       if CC.latActive:
-        # Speed-tapered angle rate limit: 100 deg/s in low-speed turns -> 35 deg/s on highway
-        max_step = float(np.interp(CS.out.vEgo, [8.0, 15.0, 25.0], [1.0, 0.65, 0.35]))
+        # Smooth speed-tapered angle rate limit: 50 deg/s in low-speed turns -> 30 deg/s on highway
+        max_step = float(np.interp(CS.out.vEgo, [8.0, 15.0, 25.0], [0.50, 0.40, 0.30]))
         self.last_angle = float(rate_limit(actuators.steeringAngleDeg, self.last_angle, -max_step, max_step))
       else:
         self.last_angle = float(CS.out.steeringAngleDeg)
-      # Enable V13-BOOST Lever A+B (0xC3: hold headroom + x2 mixer gain, guarded by EPS ARB_CAVE)
-      boost_d3 = 0xC3 if CC.latActive else 0x00
+      # Enable V13-BOOST Lever A only (0xC1: hold full headroom at x1 gain; avoids Lever B x2 50 Hz oscillation/resets)
+      boost_d3 = 0xC1 if CC.latActive else 0x00
       can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, CC.latActive, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:
