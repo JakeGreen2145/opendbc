@@ -43,6 +43,9 @@ class CarState(CarStateBase, CarStateExt):
     self.brake_switch_active = False
     self.low_speed_alert = False
     self.angle_fault_cnt = 0
+    self.eps_cal_seen = False
+    self.eps_active_mode = 1
+    self.eps_angle_armed = False
 
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
@@ -113,6 +116,10 @@ class CarState(CarStateBase, CarStateExt):
       # On L210 angle mode, NO_TORQUE_ALERT_1 is also raised during strong driver torque override;
       # avoid dropping/re-engaging 0xE4 mid-maneuver.
       if self.CP.flags & HondaFlags.NIDEC_ANGLE_L210:
+        if cp.vl["EPS_CAL_STATUS"]["BUILD_ID"] != 0:
+          self.eps_cal_seen = True
+          self.eps_active_mode = int(cp.vl["EPS_CAL_STATUS"]["ACTIVE_MODE"])
+          self.eps_angle_armed = bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_STEERING"])
         # Debounce 0x6A4 ANGLE_FAULT for 3 frames (30-60 ms) to ignore 1-frame MADS re-arm transients
         if bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_FAULT"]):
           self.angle_fault_cnt = min(self.angle_fault_cnt + 1, 10)

@@ -288,16 +288,18 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
       // Showa L210 v3 Angle-ATM + V13-BOOST frame:
       //   bytes[0..1]: signed BE16 angle (-0.1 deg/LSB), must be 0 in standby
       //   byte[2]: 0x4C (active) or 0x0D (standby)
-      //   byte[3]: 0x00 (boost off) or valid arbiter boost command ((d3 & 0xFC) == 0xC0)
+      //   byte[3]: 0x00 (boost off), valid arbiter boost ((d3 & 0xFC) == 0xC0),
+      //            or read-only 0x6A5 telemetry mode selector (0xB0..0xB9)
       const uint8_t mode = msg->data[2];
       const uint8_t boost = msg->data[3];
       const bool nonzero_angle = (msg->data[0] | msg->data[1]) != 0U;
       const bool valid_mode = (mode == 0x4CU) || (mode == 0x0DU);
-      const bool valid_boost = (boost == 0x00U) || ((boost & 0xFCU) == 0xC0U);
+      const bool is_telem_sel = (boost >= 0xB0U) && (boost <= 0xB9U);
+      const bool valid_boost = (boost == 0x00U) || ((boost & 0xFCU) == 0xC0U) || is_telem_sel;
       if (!valid_mode || !valid_boost) {
         tx = false;
       } else if (mode == 0x0DU) {
-        if (nonzero_angle || (boost != 0x00U)) {
+        if (nonzero_angle || ((boost != 0x00U) && !is_telem_sel)) {
           tx = false;
         }
       } else if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {

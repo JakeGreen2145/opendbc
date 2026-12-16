@@ -60,11 +60,16 @@ class TestAccord9G(unittest.TestCase):
     self.assertEqual(frames[0x30C][:3], bytes(3))  # PCM speed and gas
     self.assertGreater(actuators.steeringAngleDeg, 0.)
     self.assertLess(actuators.steeringAngleDeg, cc.actuators.steeringAngleDeg)
-    # Below 12 m/s Lever A stays off (0x00) to avoid 6-10 m/s torsion-bar resonance
-    self.assertEqual(frames[0xE4][2:4], b'\x4c\x00')
-    # Above 12 m/s Lever A (0xC1) turns on
-    self.ci.CS.out.vEgo = 15.
+    # Below 3 m/s Lever A stays off (0x00); above 3 m/s Lever A (0xC1) turns on; frame 10 sends 0xB0 telem sel
+    self.assertEqual(frames[0xE4][2:4], b'\x4c\xb0')
     _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 110_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
-    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 120_000_000)
+    # If EPS soft-reboots to ACTIVE_MODE==0, controller sends 0x0D standby to auto-recover
+    self.ci.CS.eps_cal_seen = True
+    self.ci.CS.eps_active_mode = 0
+    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 120_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+    self.ci.CS.eps_active_mode = 1
+    self.ci.CS.eps_angle_armed = True
+    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 130_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')

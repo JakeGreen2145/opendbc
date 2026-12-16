@@ -408,8 +408,10 @@ class TestHondaNidecCameralessAngleSafety(TestHondaNidecPcmAltSafety):
       # With lateral-only engagement off, active mode requires full control permission.
       self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(15.0, True)))
       self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(0.0, True)))
-      # Valid V13-BOOST arbiter command (0xC0..0xC3) allowed when active; raw bypass (0xA0) always blocked
+      # Valid V13-BOOST arbiter command (0xC0..0xC3) allowed when active; read-only 0xB0..0xB9 telem sel always allowed; raw bypass (0xA0) always blocked
       self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(5.0, True, boost_d3=0xC3)))
+      self.assertTrue(self._tx(self._send_l210_angle_msg(0.0, False, boost_d3=0xB4)))
+      self.assertEqual(controls_allowed, self._tx(self._send_l210_angle_msg(5.0, True, boost_d3=0xB2)))
       self.assertFalse(self._tx(self._send_l210_angle_msg(5.0, True, boost_d3=0xA1)))
       # Invalid mode byte (e.g., torque-mode 0x80) always rejected
       self.assertFalse(self._tx(self._send_l210_angle_msg(0.0, True, mode_override=0x80)))

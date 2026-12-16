@@ -139,7 +139,7 @@ def create_l210_angle_control(bus, angle_deg, lat_active, counter, boost_d3=0x00
     (raw >> 8) & 0xFF,
     raw & 0xFF,
     0x4C if lat_active else 0x0D,
-    (boost_d3 & 0xFF) if lat_active else 0x00,
+    (boost_d3 & 0xFF) if (lat_active or (0xB0 <= (boost_d3 & 0xFF) <= 0xB9)) else 0x00,
     (counter & 3) << 4,
   ])
   s = 0x1A + (b[0] >> 4) + (b[0] & 0xF) + (b[1] >> 4) + (b[1] & 0xF)

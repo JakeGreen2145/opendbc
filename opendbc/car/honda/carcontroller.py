@@ -178,14 +178,17 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
 
     # Send steering command.
     if self.angle_l210:
-      if CC.latActive:
-        if CS.out.vEgo < 0.3:
-          # Freeze target at standstill to avoid dry-steering stiction buzz at 0 mph
+      # Auto-recover if EPS soft-rebooted back to ACTIVE_MODE==0: 15bD requires ~630 ms
+      # of 0x0D standby to re-latch Angle Mode (mod=1), otherwise MADS 0x4C deadlocks in rsn=2.
+      eff_lat_active = bool(CC.latActive) and not (CS.eps_cal_seen and CS.eps_active_mode == 0)
+      if eff_lat_active:
+        if CS.out.vEgo < 0.3 or CS.out.steeringPressed or (CS.eps_cal_seen and not CS.eps_angle_armed):
+          # Freeze/track actual steering angle at standstill, during driver override, or while re-arming
           self.angle_trim = 0.0
           self.last_angle = float(CS.out.steeringAngleDeg)
         else:
           # Gentle, bounded outer-loop integral trim (vEgo > 12 m/s, hands-off) to eliminate
-          # steady-state EPS P-droop in highway curves without exciting 6-10 m/s column resonance.
+          # steady-state EPS P-droop in highway curves without exciting low-speed column resonance.
           if CS.out.vEgo > 12.0 and not CS.out.steeringPressed:
             err = actuators.steeringAngleDeg - CS.out.steeringAngleDeg
             if abs(err) > 0.8:
@@ -194,17 +197,20 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
               self.angle_trim *= 0.995
           else:
             self.angle_trim *= 0.95
-          # Keep 30 deg/s slew rate above 4 m/s (Drive 4 proved 0.30 deg/frame eliminates 6-10 m/s buzz)
-          max_step = float(np.interp(CS.out.vEgo, [2.0, 4.0], [0.40, 0.30]))
+          # Fast enough for low-speed intersection turns (100 deg/s @ 0.5 m/s), smooth 30 deg/s >= 10 m/s
+          max_step = float(np.interp(CS.out.vEgo, [0.5, 4.0, 10.0], [1.0, 0.50, 0.30]))
           target_angle = actuators.steeringAngleDeg + self.angle_trim
           self.last_angle = float(rate_limit(target_angle, self.last_angle, -max_step, max_step))
       else:
         self.angle_trim = 0.0
         self.last_angle = float(CS.out.steeringAngleDeg)
-      # Enable V13-BOOST Lever A (0xC1) only above 12 m/s (~27 mph): full curve authority at speed,
-      # while keeping 15bD's held-angle damping active below 12 m/s where stock assist gain is high.
-      boost_d3 = 0xC1 if (CC.latActive and CS.out.vEgo > 12.0) else 0x00
-      can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, CC.latActive, self.e4_counter, boost_d3=boost_d3))
+      # Enable V13-BOOST Lever A (0xC1) above 3 m/s for full curve authority; cycle read-only
+      # 0x6A5 telemetry modes (0=HEADROOM, 2=MIX INPUTS, 4=PID TERMS) every 3 s for 16.7 Hz buzz diagnosis.
+      if self.frame % 300 == 10:
+        boost_d3 = (0xB0, 0xB2, 0xB4)[(self.frame // 300) % 3]
+      else:
+        boost_d3 = 0xC1 if (eff_lat_active and CS.out.vEgo > 3.0) else 0x00
+      can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, eff_lat_active, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:
       can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
