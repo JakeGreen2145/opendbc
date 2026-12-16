@@ -132,6 +132,22 @@ def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control)
   return packer.make_can_msg("STEERING_CONTROL", CAN.lkas, values)
 
 
+def create_l210_angle_control(bus, angle_deg, lat_active, counter, boost_d3=0x00):
+  """Pack a 5-byte Honda 0xE4 v3 Angle-ATM + V13-BOOST frame for Showa L210 EPS."""
+  raw = max(-32768, min(32767, int(round(-angle_deg * 10.0)))) if lat_active else 0
+  b = bytearray([
+    (raw >> 8) & 0xFF,
+    raw & 0xFF,
+    0x4C if lat_active else 0x0D,
+    (boost_d3 & 0xFF) if lat_active else 0x00,
+    (counter & 3) << 4,
+  ])
+  s = 0x1A + (b[0] >> 4) + (b[0] & 0xF) + (b[1] >> 4) + (b[1] & 0xF)
+  s += (b[2] >> 4) + (b[2] & 0xF) + (b[3] >> 4) + (b[3] & 0xF) + (b[4] >> 4)
+  b[4] |= (-s) & 0xF
+  return (0xE4, bytes(b), bus)
+
+
 def create_bosch_supplemental_1(packer, CAN):
   # non-active params
   values = {

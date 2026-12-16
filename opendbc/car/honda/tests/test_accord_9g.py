@@ -1,0 +1,64 @@
+import unittest
+
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.fw_versions import match_fw_to_car
+from opendbc.car.honda.interface import CarInterface
+from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
+
+
+class TestAccord9G(unittest.TestCase):
+  def test_requires_custom_pcm(self):
+    fw = structs.CarParams.CarFw
+    for vsa in (b'57114-T2G-A040', b'57114+T2G+A040'):
+      other = [fw(brand='honda', ecu='eps', address=0x18da30f1, fwVersion=b'39990-T2G-L210\x00\x00'),
+               fw(brand='honda', ecu='vsa', address=0x18da28f1, fwVersion=vsa + b'\x00\x00')]
+      pcm = fw(brand='honda', ecu='engine', address=0x18da0ef1, fwVersion=b'37805-5G0-A58A\x00\x00')
+      self.assertEqual(match_fw_to_car([pcm, *other], '', log=False), (True, {CAR.HONDA_ACCORD_9G}))
+      pcm.fwVersion = b'37805-5G0-A570\x00\x00'
+      for partial in (other, [pcm, *other]):
+        self.assertNotIn(CAR.HONDA_ACCORD_9G, match_fw_to_car(partial, '', log=False)[1])
+
+  def setUp(self):
+    c = CAR.HONDA_ACCORD_9G
+    fp = gen_empty_fingerprint()
+    fp[0][0x188] = 6
+    cp = CarInterface.get_params(c, fp, [], False, False, False)
+    cp_sp = CarInterface.get_params_sp(cp, c, fp, [], False, False, False)
+    self.ci = CarInterface(cp, cp_sp)
+    self.packer = CANPacker(DBC[c][Bus.pt])
+
+  def test_single_bus(self):
+    self.assertEqual(set(self.ci.can_parsers), {Bus.pt})
+    self.assertEqual(self.ci.CP.steerControlType, structs.CarParams.SteerControlType.angle)
+    self.assertEqual(self.ci.CP.safetyConfigs[0].safetyParam, HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.NIDEC_CAMERALESS_ANGLE)
+    self.assertFalse(self.ci.CP.flags & HondaFlags.HYBRID)
+    self.assertFalse(self.ci.CP_SP.enableGasInterceptor)
+    self.ci.update([])  # Register the signals read by CarState before delivering frames.
+    for i, fault in enumerate((False, True, False), 1):
+      msgs = [self.packer.make_can_msg('GEARBOX_AUTO', 0, {'GEAR_SHIFTER': 8}),
+              self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'ANGLE_FAULT': fault}),
+              self.packer.make_can_msg('SCM_FEEDBACK', 0, {'LEFT_BLINKER': 1})]
+      cs, _ = self.ci.update([(i * 20_000_000, msgs)])
+      self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.drive)
+      self.assertEqual(cs.steerFaultTemporary, fault)
+      self.assertTrue(cs.leftBlinker)
+
+  def test_braking_and_steering(self):
+    self.ci.update([])
+    self.ci.CS.out.vEgo = 10.
+    cc = structs.CarControl(enabled=True, latActive=True, longActive=True)
+    cc.actuators.steeringAngleDeg = 12.
+    cc.actuators.accel = -2.
+    for i in range(11):
+      actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), i * 10_000_000)
+    self.assertTrue(all(bus == 0 for _, _, bus in sends))
+    frames = {addr: data for addr, data, _ in sends}
+    self.assertEqual(set(frames), {0xE4, 0x1FA, 0x30C, 0x33D})
+    self.assertGreater(actuators.brake, 0.)
+    self.assertEqual(frames[0x30C][:3], bytes(3))  # PCM speed and gas
+    self.assertGreater(actuators.steeringAngleDeg, 0.)
+    self.assertLess(actuators.steeringAngleDeg, cc.actuators.steeringAngleDeg)
+    self.assertEqual(frames[0xE4][2:4], b'\x4c\xc1')
+    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 110_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')

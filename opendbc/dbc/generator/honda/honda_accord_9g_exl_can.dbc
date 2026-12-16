@@ -1,0 +1,30 @@
+CM_ "IMPORT _honda_common.dbc";
+CM_ "IMPORT _nidec_common.dbc";
+CM_ "IMPORT _lkas_hud_5byte.dbc";
+CM_ "IMPORT _nidec_scm_group_a.dbc";
+CM_ "IMPORT _steering_sensors_b.dbc";
+CM_ "IMPORT _steering_control_a.dbc";
+
+BO_ 392 GEARBOX_AUTO: 6 PCM
+ SG_ CHECKSUM : 43|4@0+ (1,0) [0|15] "" XXX
+ SG_ COUNTER : 45|2@0+ (1,0) [0|3] "" XXX
+ SG_ GEAR_SHIFTER : 27|4@0+ (1,0) [0|15] "" EON
+ SG_ GEAR : 36|5@0+ (1,0) [0|31] "" EON
+
+VAL_ 392 GEAR_SHIFTER 0 "S" 1 "P" 2 "R" 4 "N" 8 "D" ;
+VAL_ 392 GEAR 26 "S" 4 "D" 3 "N" 2 "R" 1 "P" ;
+
+BO_ 1700 EPS_CAL_STATUS: 8 EPS
+ SG_ LAYOUT : 7|1@0+ (1,0) [0|1] "" EON
+ SG_ ANGLE_FAULT : 6|1@0+ (1,0) [0|1] "" EON
+ SG_ ANGLE_STEERING : 5|1@0+ (1,0) [0|1] "" EON
+ SG_ ANGLE_CLAMP : 4|1@0+ (1,0) [0|1] "" EON
+ SG_ LKAS_STATE : 3|2@0+ (1,0) [0|3] "" EON
+ SG_ ACTIVE_MODE : 1|2@0+ (1,0) [0|3] "" EON
+ SG_ BUILD_ID : 15|8@0+ (1,0) [0|255] "" EON
+ SG_ LOOP_GAIN : 23|4@0+ (1,0) [0|15] "" EON
+ SG_ FAULT_REASON : 19|4@0+ (1,0) [0|15] "" EON
+ SG_ ANGLE_REF : 31|16@0- (-0.1,0) [-3276.8|3276.7] "deg" EON
+ SG_ ANGLE_OUT : 47|16@0- (1,0) [-32768|32767] "" EON
+ SG_ COUNTER : 61|2@0+ (1,0) [0|3] "" EON
+ SG_ CHECKSUM : 59|4@0+ (1,0) [0|15] "" EON

@@ -197,6 +197,13 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     .inactive_speed = 0,
   };
 
+  const LongitudinalLimits HONDA_NIDEC_CAMERALESS_LONG_LIMITS = {
+    .max_gas = 198,  // 0xc6
+    .max_brake = 511,
+
+    .inactive_speed = 0,
+  };
+
   bool tx = true;
 
   unsigned int bus_pt = honda_get_pt_bus();
@@ -217,11 +224,14 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   // BRAKE: safety check (nidec)
   if (msg_matches(msg, 0x1FAU, bus_pt)) {
+    const LongitudinalLimits brake_limits = safety_setup.honda_nidec_cameraless_angle
+      ? HONDA_NIDEC_CAMERALESS_LONG_LIMITS
+      : HONDA_NIDEC_LONG_LIMITS;
     safety.honda_brake = GET_BYTES_BE(msg, 0, 2) >> 6;
     if (safety_setup.honda_nidec_hybrid) {
       safety.honda_brake = (msg->data[6] << 2) | (msg->data[7] >> 6);
     }
-    if (longitudinal_brake_checks((int)safety.honda_brake, HONDA_NIDEC_LONG_LIMITS)) {
+    if (longitudinal_brake_checks((int)safety.honda_brake, brake_limits)) {
       tx = false;
     }
     if (safety.honda_fwd_brake) {
@@ -274,7 +284,27 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   // STEER: safety check
   if ((msg->addr == 0xE4U) || (msg->addr == 0x194U)) {
-    if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {
+    if (safety_setup.honda_nidec_cameraless_angle && (msg->addr == 0xE4U)) {
+      // Showa L210 v3 Angle-ATM + V13-BOOST frame:
+      //   bytes[0..1]: signed BE16 angle (-0.1 deg/LSB), must be 0 in standby
+      //   byte[2]: 0x4C (active) or 0x0D (standby)
+      //   byte[3]: 0x00 (boost off) or valid arbiter boost command ((d3 & 0xFC) == 0xC0)
+      const uint8_t mode = msg->data[2];
+      const uint8_t boost = msg->data[3];
+      const bool nonzero_angle = (msg->data[0] | msg->data[1]) != 0U;
+      const bool valid_mode = (mode == 0x4CU) || (mode == 0x0DU);
+      const bool valid_boost = (boost == 0x00U) || ((boost & 0xFCU) == 0xC0U);
+      if (!valid_mode || !valid_boost) {
+        tx = false;
+      } else if (mode == 0x0DU) {
+        if (nonzero_angle || (boost != 0x00U)) {
+          tx = false;
+        }
+      } else if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {
+        // Active mode (0x4C) requires full or lateral control permission
+        tx = false;
+      }
+    } else if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {
       bool steer_applied = (msg->data[0] | msg->data[1]) != 0U;
       if (steer_applied) {
         tx = false;
@@ -326,7 +356,15 @@ static safety_config honda_nidec_init(uint16_t param) {
     {0x200, 0, 6, .check_relay = false},
   };
 
+  static const CanMsg HONDA_N_CAMERALESS_TX_MSGS[] = {
+    {0xE4, 0, 5, .check_relay = false},
+    {0x1FA, 0, 8, .check_relay = false},
+    {0x30C, 0, 8, .check_relay = false},
+    {0x33D, 0, 5, .check_relay = false},
+  };
+
   const uint16_t HONDA_PARAM_NIDEC_ALT = 4;
+  const uint16_t HONDA_PARAM_NIDEC_CAMERALESS_ANGLE = 32;
 
   const uint16_t HONDA_PARAM_SP_NIDEC_HYBRID = 1;
   const uint16_t HONDA_PARAM_GAS_INTERCEPTOR = 2;
@@ -336,15 +374,26 @@ static safety_config honda_nidec_init(uint16_t param) {
   safety_setup.honda_bosch_long = false;
   safety_setup.honda_bosch_radarless = false;
   safety_setup.honda_bosch_canfd = false;
+  safety_setup.honda_nidec_cameraless_angle = GET_FLAG(param, HONDA_PARAM_NIDEC_CAMERALESS_ANGLE);
 
   safety_config ret;
 
   bool enable_nidec_alt = GET_FLAG(param, HONDA_PARAM_NIDEC_ALT);
 
-  safety_setup.honda_nidec_hybrid = GET_FLAG(safety_setup.current_safety_param_sp, HONDA_PARAM_SP_NIDEC_HYBRID);
-  safety_setup.enable_gas_interceptor = GET_FLAG(safety_setup.current_safety_param_sp, HONDA_PARAM_GAS_INTERCEPTOR);
+  safety_setup.honda_nidec_hybrid = !safety_setup.honda_nidec_cameraless_angle && GET_FLAG(safety_setup.current_safety_param_sp, HONDA_PARAM_SP_NIDEC_HYBRID);
+  safety_setup.enable_gas_interceptor = !safety_setup.honda_nidec_cameraless_angle && GET_FLAG(safety_setup.current_safety_param_sp, HONDA_PARAM_GAS_INTERCEPTOR);
 
-  if (enable_nidec_alt) {
+  if (safety_setup.honda_nidec_cameraless_angle) {
+    // Camera-less Nidec (single F-CAN bus, no bus-2 camera 0x1FA)
+    static const RxCheck honda_nidec_cameraless_rx_checks[] = {
+      HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS(0)
+    };
+
+    SET_RX_CHECKS(honda_nidec_cameraless_rx_checks, ret);
+    SET_TX_MSGS(HONDA_N_CAMERALESS_TX_MSGS, ret);
+    ret.disable_forwarding = true;
+    return ret;
+  } else if (enable_nidec_alt) {
     // For Nidecs with main on signal on an alternate msg (missing 0x326)
     static const RxCheck honda_nidec_alt_rx_checks[] = {
       HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS(0)
@@ -464,6 +513,7 @@ static safety_config honda_bosch_init(uint16_t param) {
   safety_setup.honda_hw = HONDA_BOSCH;
   safety_setup.honda_bosch_radarless = GET_FLAG(param, HONDA_PARAM_RADARLESS);
   safety_setup.honda_bosch_canfd = GET_FLAG(param, HONDA_PARAM_BOSCH_CANFD);
+  safety_setup.honda_nidec_cameraless_angle = false;
   // Checking for alternate brake override from safety parameter
   safety_setup.honda_alt_brake_msg = GET_FLAG(param, HONDA_PARAM_ALT_BRAKE);
 

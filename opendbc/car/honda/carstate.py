@@ -55,7 +55,7 @@ class CarState(CarStateBase, CarStateExt):
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
-    cp_cam = can_parsers[Bus.cam]
+    cp_cam = can_parsers.get(Bus.cam)
     if self.CP.flags & HondaFlags.HAS_BSM:
       cp_body = can_parsers[Bus.body]
 
@@ -109,8 +109,15 @@ class CarState(CarStateBase, CarStateExt):
     else:
       # LOW_SPEED_LOCKOUT is not worth a warning
       # NO_TORQUE_ALERT_2 can be caused by bump or steering nudge from driver
-      # FIXME: the stock camera stops steering on NO_TORQUE_ALERT_1
-      ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
+      # On L210 angle mode, NO_TORQUE_ALERT_1 is also raised during strong driver torque override;
+      # avoid dropping/re-engaging 0xE4 mid-maneuver.
+      if self.CP.flags & HondaFlags.NIDEC_ANGLE_L210:
+        ret.steerFaultTemporary = (
+          steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_1", "NO_TORQUE_ALERT_2")
+          or bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_FAULT"])
+        )
+      else:
+        ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
 
     if (self.CP.carFingerprint == CAR.ACURA_MDX_4G) and (steer_status == "TJA_LOW_SPEED_LOCKOUT"):
       ret.steerFaultPermanent = False
@@ -135,7 +142,7 @@ class CarState(CarStateBase, CarStateExt):
           ret.accFaulted = bool(cp.vl[self.brake_error_msg]["BRAKE_ERROR_1"] or cp.vl[self.brake_error_msg]["BRAKE_ERROR_2"])
 
       # Log non-critical stock ACC/LKAS faults if Nidec (camera)
-      if not (self.CP.flags & HondaFlags.BOSCH):
+      if not (self.CP.flags & HondaFlags.BOSCH) and cp_cam is not None:
         ret.carFaultedNonCritical = bool(cp_cam.vl["ACC_HUD"]["ACC_PROBLEM"] or cp_cam.vl["LKAS_HUD"]["LKAS_PROBLEM"])
 
     ret.espDisabled = cp.vl["VSA_STATUS"]["ESP_DISABLED"] != 0
@@ -210,16 +217,17 @@ class CarState(CarStateBase, CarStateExt):
       # TODO: find the radarless AEB_STATUS bit and make sure ACCEL_COMMAND is correct to enable AEB alerts
       if not (self.CP.flags & HondaFlags.BOSCH_RADARLESS):
         ret.stockAeb = (not self.CP.openpilotLongitudinalControl) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
-    else:
+    elif cp_cam is not None:
       ret.stockAeb = bool(cp_cam.vl["BRAKE_COMMAND"]["AEB_REQ_1"] and cp_cam.vl["BRAKE_COMMAND"]["COMPUTER_BRAKE"] > 1e-5)
 
-    self.acc_hud = False
-    self.lkas_hud = False
-    if not (self.CP.flags & HondaFlags.BOSCH):
+    self.acc_hud = defaultdict(int)
+    self.lkas_hud = defaultdict(int)
+    self.stock_brake = defaultdict(int)
+    if not (self.CP.flags & HondaFlags.BOSCH) and cp_cam is not None:
       ret.stockFcw = cp_cam.vl["BRAKE_COMMAND"]["FCW"] != 0
       self.acc_hud = cp_cam.vl["ACC_HUD"]
       self.stock_brake = cp_cam.vl["BRAKE_COMMAND"]
-    if self.CP.flags & HondaFlags.BOSCH_RADARLESS:
+    if self.CP.flags & HondaFlags.BOSCH_RADARLESS and cp_cam is not None:
       self.lkas_hud = cp_cam.vl["LKAS_HUD"]
 
     if self.CP.flags & HondaFlags.HAS_BSM:
@@ -238,10 +246,14 @@ class CarState(CarStateBase, CarStateExt):
     return ret, ret_sp
 
   def get_can_parsers(self, CP, CP_SP):
+    # EPS_CAL_STATUS (0x6A4) is emitted at 50 Hz by L210 Angle-ATM firmware; ignore_alive
+    # avoids false canError on stock/synthetic buses while catching ANGLE_FAULT immediately.
+    pt_messages = [("EPS_CAL_STATUS", float("nan"))] if (CP.flags & HondaFlags.NIDEC_ANGLE_L210) else []
     parsers = {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).pt),
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).camera),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).pt),
     }
+    if not (CP.flags & HondaFlags.NIDEC_CAMERALESS):
+      parsers[Bus.cam] = CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).camera)
     if CP.flags & HondaFlags.HAS_BSM:
       parsers[Bus.body] = CANParser(DBC[CP.carFingerprint][Bus.body], [], CanBus(CP).radar)
 
