@@ -156,6 +156,13 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     .inactive_speed = 0,
   };
 
+  const LongitudinalLimits HONDA_NIDEC_CAMERALESS_LONG_LIMITS = {
+    .max_gas = 198,  // 0xc6
+    .max_brake = 511,
+
+    .inactive_speed = 0,
+  };
+
   bool tx = true;
 
   unsigned int bus_pt = honda_get_pt_bus();
@@ -176,8 +183,11 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   // BRAKE: safety check (nidec)
   if (msg_matches(msg, 0x1FAU, bus_pt)) {
+    const LongitudinalLimits brake_limits = safety_setup.honda_nidec_cameraless_angle
+      ? HONDA_NIDEC_CAMERALESS_LONG_LIMITS
+      : HONDA_NIDEC_LONG_LIMITS;
     safety.honda_brake = GET_BYTES_BE(msg, 0, 2) >> 6;
-    if (longitudinal_brake_checks((int)safety.honda_brake, HONDA_NIDEC_LONG_LIMITS)) {
+    if (longitudinal_brake_checks((int)safety.honda_brake, brake_limits)) {
       tx = false;
     }
     if (safety.honda_fwd_brake) {

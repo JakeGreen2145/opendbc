@@ -15,19 +15,22 @@ def compute_gb_honda_bosch(accel, speed):
   return 0.0, 0.0
 
 
-def compute_gb_honda_nidec(accel, speed):
+def compute_gb_honda_nidec(accel, speed, brake_scale=4.8):
   creep_brake = 0.0
   creep_speed = 2.3
   creep_brake_value = 0.15
   if speed < creep_speed:
     creep_brake = (creep_speed - speed) / creep_speed * creep_brake_value
-  gb = float(accel) / 4.8 - creep_brake
-  return np.clip(gb, 0.0, 1.0), np.clip(-gb, 0.0, 1.0)
+  gas_gb = float(accel) / 4.8 - creep_brake
+  brake_gb = float(accel) / brake_scale - creep_brake
+  return np.clip(gas_gb, 0.0, 1.0), np.clip(-brake_gb, 0.0, 1.0)
 
 
 def compute_gas_brake(accel, speed, CP):
   if CP.flags & HondaFlags.BOSCH:
     return compute_gb_honda_bosch(accel, speed)
+  elif CP.carFingerprint == CAR.HONDA_ACCORD_9G:
+    return compute_gb_honda_nidec(accel, speed, brake_scale=4.2)
   else:
     return compute_gb_honda_nidec(accel, speed)
 
@@ -109,6 +112,7 @@ class CarController(CarControllerBase):
     self.last_torque = 0.0
     self.last_angle = 0.0
     self.angle_l210 = bool(CP.flags & HondaFlags.NIDEC_ANGLE_L210)
+    self.brake_max = self.params.NIDEC_ACCORD_9G_BRAKE_MAX if CP.carFingerprint == CAR.HONDA_ACCORD_9G else self.params.NIDEC_BRAKE_MAX
     self.e4_counter = 0
 
   def update(self, CC, CS, now_nanos):
@@ -154,10 +158,14 @@ class CarController(CarControllerBase):
     # Send steering command.
     if self.angle_l210:
       if CC.latActive:
-        self.last_angle = float(rate_limit(actuators.steeringAngleDeg, self.last_angle, -0.30, 0.30))
+        # Speed-tapered angle rate limit: 100 deg/s in low-speed turns -> 35 deg/s on highway
+        max_step = float(np.interp(CS.out.vEgo, [8.0, 15.0, 25.0], [1.0, 0.65, 0.35]))
+        self.last_angle = float(rate_limit(actuators.steeringAngleDeg, self.last_angle, -max_step, max_step))
       else:
         self.last_angle = float(CS.out.steeringAngleDeg)
-      can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, CC.latActive, self.e4_counter))
+      # Enable V13-BOOST Lever A+B (0xC3: hold headroom + x2 mixer gain, guarded by EPS ARB_CAVE)
+      boost_d3 = 0xC3 if CC.latActive else 0x00
+      can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, CC.latActive, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:
       can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
@@ -217,14 +225,14 @@ class CarController(CarControllerBase):
                                                         self.stopping_counter, self.CP))
         else:
           apply_brake = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
-          apply_brake = int(np.clip(apply_brake * self.params.NIDEC_BRAKE_MAX, 0, self.params.NIDEC_BRAKE_MAX - 1))
+          apply_brake = int(np.clip(apply_brake * self.brake_max, 0, self.brake_max - 1))
           pump_on, self.last_pump_ts = brake_pump_hysteresis(apply_brake, self.apply_brake_last, self.last_pump_ts, ts)
 
           pcm_override = True
           can_sends.append(hondacan.create_brake_command(self.packer, self.CAN, apply_brake, pump_on,
                                                          pcm_override, pcm_cancel_cmd, alert_fcw, CS.stock_brake))
           self.apply_brake_last = apply_brake
-          self.brake = apply_brake / self.params.NIDEC_BRAKE_MAX
+          self.brake = apply_brake / self.brake_max
 
     # Send dashboard UI commands.
     if self.frame % 10 == 0:

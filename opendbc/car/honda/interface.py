@@ -114,7 +114,7 @@ class CarInterface(CarInterfaceBase):
       ret.steerControlType = structs.CarParams.SteerControlType.angle
       ret.steerAtStandstill = True
       ret.minSteerSpeed = 0.
-      ret.steerActuatorDelay = 0.1
+      ret.steerActuatorDelay = 0.22
 
     elif candidate == CAR.ACURA_ILX:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]

@@ -331,6 +331,7 @@ class TestHondaNidecCameralessAngleSafety(TestHondaNidecPcmAltSafety):
   DBC = "honda_accord_9g_exl_can_generated"
 
   SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.NIDEC_CAMERALESS_ANGLE
+  MAX_BRAKE = 511
   TX_MSGS = [[0xE4, 0], [0x1FA, 0], [0x30C, 0], [0x33D, 0]]
   RELAY_MALFUNCTION_ADDRS = {}
   FWD_BLACKLISTED_ADDRS = {}

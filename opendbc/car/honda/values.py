@@ -28,6 +28,7 @@ class CarControllerParams:
 
   NIDEC_GAS_MAX = 198  # 0xc6
   NIDEC_BRAKE_MAX = 1024 // 4
+  NIDEC_ACCORD_9G_BRAKE_MAX = 512  # 50% of 10-bit 0x1FA COMPUTER_BRAKE for +A040 VSA scaling
 
   BOSCH_ACCEL_MIN = -3.5  # m/s^2
   BOSCH_ACCEL_MAX = 2.0  # m/s^2

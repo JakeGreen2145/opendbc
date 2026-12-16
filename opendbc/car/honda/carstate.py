@@ -105,8 +105,12 @@ class CarState(CarStateBase):
     else:
       # LOW_SPEED_LOCKOUT is not worth a warning
       # NO_TORQUE_ALERT_2 can be caused by bump or steering nudge from driver
-      # FIXME: the stock camera stops steering on NO_TORQUE_ALERT_1
-      ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
+      # On L210 angle mode, NO_TORQUE_ALERT_1 is also raised during strong driver torque override;
+      # avoid dropping/re-engaging 0xE4 mid-maneuver.
+      if self.CP.flags & HondaFlags.NIDEC_ANGLE_L210:
+        ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_1", "NO_TORQUE_ALERT_2")
+      else:
+        ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
 
     if (self.CP.carFingerprint == CAR.ACURA_MDX_4G) and (steer_status == "TJA_LOW_SPEED_LOCKOUT"):
       ret.steerFaultPermanent = False
