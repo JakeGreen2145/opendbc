@@ -456,6 +456,7 @@ STEER_THRESHOLD = {
   # default is 1200, overrides go here
   CAR.ACURA_RDX: 400,
   CAR.HONDA_CRV_EU: 400,
+  CAR.HONDA_ACCORD_9G: 2200,  # V6 hands-off recoil peaks ~2000; driver override hits 2500-4040
   CAR.HONDA_ACCORD_11G: 600,
   CAR.HONDA_PILOT_4G: 600,
   CAR.HONDA_PILOT_4G_MMR: 600,

@@ -194,7 +194,14 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
 
       # Auto-recover if EPS soft-rebooted back to ACTIVE_MODE==0: 15bD requires ~630 ms
       # of 0x0D standby to re-latch Angle Mode (mod=1), otherwise MADS 0x4C deadlocks in rsn=2.
-      eff_lat_active = bool(CC.latActive) and not (CS.eps_cal_seen and CS.eps_active_mode == 0) and not standstill_pulse
+      # Also hold 0x0D standby while 0x6A2 REF_LATCHED==0 (post-boot/reboot resolver-to-SAS
+      # calibration not yet latched) so we never spam 0x4C into a 15-20 Hz rsn=6 fault loop.
+      eff_lat_active = (
+        bool(CC.latActive)
+        and CS.eps_angle_cal_ready
+        and not (CS.eps_cal_seen and CS.eps_active_mode == 0)
+        and not standstill_pulse
+      )
       act_angle = float(CS.out.steeringAngleDeg)
       if eff_lat_active:
         # Snap last_angle immediately when EPS angle loop is disarmed OR in confirmed driver override

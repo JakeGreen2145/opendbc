@@ -4,7 +4,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.honda.interface import CarInterface
-from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
+from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, HondaSafetyFlags
 
 
 class TestAccord9G(unittest.TestCase):
@@ -102,3 +102,85 @@ class TestAccord9G(unittest.TestCase):
     self.ci.CS.eps_angle_armed = True
     _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 600_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+
+  def test_steer_threshold_and_override_snap(self):
+    self.assertEqual(STEER_THRESHOLD[CAR.HONDA_ACCORD_9G], 2200)
+    self.ci.update([])
+    # V6 hands-off recoil (up to ~2000-2100) must not trigger steeringPressed
+    for idx, (trq, expect_pressed) in enumerate(((2000, False), (-2100, False), (2200, False), (2201, True), (-2500, True)), 1):
+      msgs = [self.packer.make_can_msg('STEER_STATUS', 0, {'STEER_TORQUE_SENSOR': trq})]
+      cs, _ = self.ci.update([(idx * 10_000_000, msgs)])
+      self.assertEqual(cs.steeringPressed, expect_pressed, f"trq={trq}")
+    # Hands-off mid-turn at 2000 torque must keep advancing 0xE4 toward target (no self-collapse)
+    msgs = [
+      self.packer.make_can_msg('STEER_STATUS', 0, {'STEER_TORQUE_SENSOR': 2000}),
+      self.packer.make_can_msg('STEERING_SENSORS', 0, {'STEER_ANGLE': -20.0}),
+      self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'BUILD_ID': 0x15, 'ACTIVE_MODE': 1, 'ANGLE_STEERING': 1, 'ANGLE_OUT': 15000}),
+    ]
+    self.ci.update([(60_000_000, msgs)])
+    self.ci.CS.out.vEgo = 3.0
+    self.ci.CC.last_angle = -40.0
+    cc = structs.CarControl(enabled=True, latActive=True)
+    cc.actuators.steeringAngleDeg = -80.0
+    actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 60_000_000)
+    self.assertLess(actuators.steeringAngleDeg, -41.0)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
+    # Real driver takeover (>2200) with confirmed EPS override (ANGLE_OUT == 0) snaps cleanly to act_angle
+    msgs = [
+      self.packer.make_can_msg('STEER_STATUS', 0, {'STEER_TORQUE_SENSOR': -2600}),
+      self.packer.make_can_msg('STEERING_SENSORS', 0, {'STEER_ANGLE': 12.5}),
+      self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'BUILD_ID': 0x15, 'ACTIVE_MODE': 1, 'ANGLE_STEERING': 1, 'ANGLE_OUT': 0}),
+    ]
+    self.ci.update([(70_000_000, msgs)])
+    self.ci.CS.out.vEgo = 3.0
+    actuators, _ = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 70_000_000)
+    self.assertTrue(self.ci.CS.out.steeringPressed)
+    self.assertAlmostEqual(actuators.steeringAngleDeg, 12.5, places=2)
+
+  def test_eps_linear_angle_cal_ready_gate(self):
+    self.ci.update([])
+    # Default True when 0x6A2 has not been observed (synthetic/mocked bus compatibility)
+    self.assertTrue(self.ci.CS.eps_angle_cal_ready)
+    cc = structs.CarControl(enabled=True, latActive=True)
+    cc.actuators.steeringAngleDeg = 25.0
+
+    # Verify DBC bit layout of 0x6A2 byte 6: bit 0 = LOOP_RUNNING (0x01), bit 1 = REF_LATCHED (0x02)
+    addr, raw_uncal, _ = self.packer.make_can_msg('EPS_LINEAR_ANGLE', 0, {'LOOP_RUNNING': 1, 'REF_LATCHED': 0})
+    self.assertEqual(addr, 0x6A2)
+    self.assertEqual(raw_uncal[6], 0x01)
+    _, raw_cal, _ = self.packer.make_can_msg('EPS_LINEAR_ANGLE', 0, {'LOOP_RUNNING': 1, 'REF_LATCHED': 1})
+    self.assertEqual(raw_cal[6], 0x03)
+
+    # Uncalibrated EPS (REF_LATCHED=0): hold 0x0D standby and track act_angle; never send 0x4C
+    msgs = [
+      self.packer.make_can_msg('STEERING_SENSORS', 0, {'STEER_ANGLE': 7.5}),
+      self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'BUILD_ID': 0x15, 'ACTIVE_MODE': 1, 'ANGLE_STEERING': 0}),
+      self.packer.make_can_msg('EPS_LINEAR_ANGLE', 0, {'LOOP_RUNNING': 0, 'REF_LATCHED': 0}),
+    ]
+    self.ci.update([(10_000_000, msgs)])
+    self.ci.CS.out.vEgo = 5.0
+    self.assertFalse(self.ci.CS.eps_angle_cal_ready)
+    actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 10_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+    self.assertAlmostEqual(actuators.steeringAngleDeg, 7.5, places=2)
+
+    # Tick with no new 0x6A2 must keep eps_angle_cal_ready == False (no flicker to 0x4C)
+    self.ci.update([(20_000_000, [self.packer.make_can_msg('STEERING_SENSORS', 0, {'STEER_ANGLE': 8.0})])])
+    self.ci.CS.out.vEgo = 5.0
+    self.assertFalse(self.ci.CS.eps_angle_cal_ready)
+    actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 20_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+    self.assertAlmostEqual(actuators.steeringAngleDeg, 8.0, places=2)
+
+    # Calibrated EPS (REF_LATCHED=1): immediately permits normal 0x4C starting from act_angle
+    msgs = [
+      self.packer.make_can_msg('STEERING_SENSORS', 0, {'STEER_ANGLE': 8.0}),
+      self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'BUILD_ID': 0x15, 'ACTIVE_MODE': 1, 'ANGLE_STEERING': 1}),
+      self.packer.make_can_msg('EPS_LINEAR_ANGLE', 0, {'LOOP_RUNNING': 1, 'REF_LATCHED': 1}),
+    ]
+    self.ci.update([(30_000_000, msgs)])
+    self.ci.CS.out.vEgo = 5.0
+    self.assertTrue(self.ci.CS.eps_angle_cal_ready)
+    actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 30_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
+    self.assertAlmostEqual(actuators.steeringAngleDeg, 10.2, places=2)
