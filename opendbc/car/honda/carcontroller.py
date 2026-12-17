@@ -203,6 +203,14 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
         and not standstill_pulse
       )
       act_angle = float(CS.out.steeringAngleDeg)
+      # At standstill (vEgo < 0.3 m/s), track 0x6A2 LINEAR_ANGLE (w0) rather than 0x156 SAS so
+      # dry-tire torsion-bar twist (1-2 deg between SAS and motor-side w0) never drives a positive-
+      # feedback oscillation in 15bD's inner angle loop (Drive 10 SS #6).
+      standstill_angle = (
+        CS.eps_linear_angle
+        if (CS.eps_angle_cal_ready and CS.eps_linear_angle is not None)
+        else act_angle
+      )
       if eff_lat_active:
         # Snap last_angle immediately when EPS angle loop is disarmed OR in confirmed driver override
         # (ANGLE_OUT==0 while steeringPressed: FUN_00037602 resets the rate-fault counter so zero rsn=4).
@@ -210,13 +218,16 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
         eps_override = CS.eps_cal_seen and CS.eps_angle_out == 0 and CS.out.steeringPressed
         if (CS.eps_cal_seen and not CS.eps_angle_armed) or eps_override:
           self.angle_trim = 0.0
-          self.last_angle = act_angle
+          self.last_angle = standstill_angle if CS.out.vEgo < 0.3 else act_angle
         else:
           # Match 15bD's 0x37934 slew (167 deg/s <=8 m/s) while staying well below 0x377C4 fault limits
           # (352/220/88 deg/s @ 5/10/15 m/s) so turns and post-turn unwinds never lag behind.
           max_step = float(np.interp(CS.out.vEgo, [5.0, 10.0, 15.0], [2.2, 1.0, 0.45]))
-          if CS.out.vEgo < 0.3 or CS.out.steeringPressed:
-            # Smoothly track actual steering angle at standstill or light driver touch without tripping rsn=4
+          if CS.out.vEgo < 0.3:
+            self.angle_trim = 0.0
+            target_angle = standstill_angle
+          elif CS.out.steeringPressed:
+            # Smoothly track actual steering angle during light driver touch without tripping rsn=4
             self.angle_trim = 0.0
             target_angle = act_angle
           else:
@@ -236,9 +247,20 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
           self.last_angle = float(rate_limit(target_angle, self.last_angle, -max_step, max_step))
       else:
         self.angle_trim = 0.0
-        self.last_angle = act_angle
-      # Enable V13-BOOST Lever A (0xC1) at all moving speeds (>=0.3 m/s) so held-angle derate never chokes slow turns
-      boost_d3 = 0xC1 if (eff_lat_active and CS.out.vEgo >= 0.3) else 0x00
+        self.last_angle = standstill_angle if CS.out.vEgo < 0.3 else act_angle
+      # 100 Hz 0xE4 byte-3 schedule:
+      # - frame % 10 == 8 (10 Hz): 0xBA -> latch 0x6A5 telemetry Mode 10 (R8C 5ad7/5ad8/5adb, P6.4, iq, tx_bias)
+      # - frame % 10 == 3 (10 Hz): 0xD2 when moving & active (UARTA0 Mode-1 tx_5aa4 bias iq>>1 within +-0x1000,
+      #   refreshes 300 ms R8C_BIAS_FRESH), or 0xD0 when stopped/inactive (clears bias immediately)
+      # - remaining 80 Hz: 0xC1 (Lever A) when moving & active, else 0x00
+      if self.frame % 10 == 8:
+        boost_d3 = 0xBA
+      elif self.frame % 10 == 3:
+        boost_d3 = 0xD2 if (eff_lat_active and CS.out.vEgo >= 0.3) else 0xD0
+      elif eff_lat_active and CS.out.vEgo >= 0.3:
+        boost_d3 = 0xC1
+      else:
+        boost_d3 = 0x00
       can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, eff_lat_active, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:

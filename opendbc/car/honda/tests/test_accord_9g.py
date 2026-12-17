@@ -90,18 +90,20 @@ class TestAccord9G(unittest.TestCase):
     self.ci.CS.out.vEgo = 0.0
     for j in range(3):
       _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), (55 + j) * 10_000_000)
-      self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+      e4 = next(data for addr, data, _ in sends if addr == 0xE4)
+      self.assertEqual(e4[:3], b'\x00\x00\x0d')
+      self.assertIn(e4[3], (0x00, 0xD0, 0xBA))
     _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 580_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\x00')
     # If EPS soft-reboots to ACTIVE_MODE==0, controller sends 0x0D standby to auto-recover
     self.ci.CS.out.vEgo = 5.0
     self.ci.CS.eps_active_mode = 0
     _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 590_000_000)
-    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:3], b'\x00\x00\x0d')
     self.ci.CS.eps_active_mode = 1
     self.ci.CS.eps_angle_armed = True
     _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 600_000_000)
-    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:3], b'\x00\x00\x0d')
 
   def test_steer_threshold_and_override_snap(self):
     self.assertEqual(STEER_THRESHOLD[CAR.HONDA_ACCORD_9G], 2200)
@@ -184,3 +186,39 @@ class TestAccord9G(unittest.TestCase):
     actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 30_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
     self.assertAlmostEqual(actuators.steeringAngleDeg, 10.2, places=2)
+
+  def test_standstill_tracks_linear_angle_and_r8c_d3_schedule(self):
+    self.ci.update([])
+    # Simulate dry-tire torsion-bar twist at standstill: 0x156 SAS = -20.2 deg, 0x6A2 LINEAR_ANGLE (w0) = -19.0 deg
+    msgs = [
+      self.packer.make_can_msg('STEERING_SENSORS', 0, {'STEER_ANGLE': -20.2}),
+      self.packer.make_can_msg('EPS_CAL_STATUS', 0, {'BUILD_ID': 0x15, 'ACTIVE_MODE': 1, 'ANGLE_STEERING': 1, 'ANGLE_OUT': 0}),
+      self.packer.make_can_msg('EPS_LINEAR_ANGLE', 0, {'LINEAR_ANGLE': -19.0, 'LOOP_RUNNING': 1, 'REF_LATCHED': 1}),
+    ]
+    self.ci.update([(10_000_000, msgs)])
+    self.ci.CS.out.vEgo = 0.0
+    self.ci.CC.last_angle = -19.5
+    cc = structs.CarControl(enabled=True, latActive=True)
+    cc.actuators.steeringAngleDeg = -35.0
+    # At standstill, command must converge to 0x6A2 LINEAR_ANGLE (-19.0), NOT 0x156 SAS (-20.2)
+    actuators, _ = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 10_000_000)
+    self.assertAlmostEqual(actuators.steeringAngleDeg, -19.0, places=2)
+    # Verify 10-frame d3 schedule while moving & active: 0xBA on frame%10==8, 0xD2 on frame%10==3, 0xC1 elsewhere
+    self.ci.CS.out.vEgo = 5.0
+    seen_moving = []
+    for i in range(10):
+      _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), (2 + i) * 10_000_000)
+      seen_moving.append(next(data for addr, data, _ in sends if addr == 0xE4)[3])
+    self.assertEqual(seen_moving.count(0xBA), 1)
+    self.assertEqual(seen_moving.count(0xD2), 1)
+    self.assertEqual(seen_moving.count(0xC1), 8)
+    # Verify 10-frame d3 schedule at standstill: 0xBA on frame%10==8, 0xD0 on frame%10==3, 0x00 elsewhere
+    self.ci.CS.out.vEgo = 0.0
+    self.ci.CC.was_moving = False
+    seen_stopped = []
+    for i in range(10):
+      _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), (12 + i) * 10_000_000)
+      seen_stopped.append(next(data for addr, data, _ in sends if addr == 0xE4)[3])
+    self.assertEqual(seen_stopped.count(0xBA), 1)
+    self.assertEqual(seen_stopped.count(0xD0), 1)
+    self.assertEqual(seen_stopped.count(0x00), 8)

@@ -48,6 +48,7 @@ class CarState(CarStateBase, CarStateExt):
     self.eps_angle_armed = False
     self.eps_angle_out = 0
     self.eps_angle_cal_ready = True
+    self.eps_linear_angle: float | None = None
 
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
@@ -123,11 +124,12 @@ class CarState(CarStateBase, CarStateExt):
           self.eps_active_mode = int(cp.vl["EPS_CAL_STATUS"]["ACTIVE_MODE"])
           self.eps_angle_armed = bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_STEERING"])
           self.eps_angle_out = int(cp.vl["EPS_CAL_STATUS"]["ANGLE_OUT"])
-        # Track 0x6A2 byte 6 bit 1 (REF_LATCHED): resolver-to-SAS calibration latch after boot/reboot.
-        # Defaults True when 0x6A2 is absent on synthetic buses; updates immediately once 0x6A2 arrives.
+        # Track 0x6A2 byte 6 bit 1 (REF_LATCHED) and LINEAR_ANGLE (w0, motor-resolver angle).
+        # Defaults cal_ready=True / linear_angle=None when 0x6A2 is absent on synthetic buses.
         ref_latched_vals = cp.vl_all["EPS_LINEAR_ANGLE"]["REF_LATCHED"]
         if len(ref_latched_vals):
           self.eps_angle_cal_ready = bool(ref_latched_vals[-1])
+          self.eps_linear_angle = float(cp.vl["EPS_LINEAR_ANGLE"]["LINEAR_ANGLE"])
         # Debounce 0x6A4 ANGLE_FAULT for 3 frames (30-60 ms) to ignore 1-frame MADS re-arm transients
         if bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_FAULT"]):
           self.angle_fault_cnt = min(self.angle_fault_cnt + 1, 10)
