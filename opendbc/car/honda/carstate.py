@@ -46,6 +46,7 @@ class CarState(CarStateBase, CarStateExt):
     self.eps_cal_seen = False
     self.eps_active_mode = 1
     self.eps_angle_armed = False
+    self.eps_angle_out = 0
 
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
@@ -120,6 +121,7 @@ class CarState(CarStateBase, CarStateExt):
           self.eps_cal_seen = True
           self.eps_active_mode = int(cp.vl["EPS_CAL_STATUS"]["ACTIVE_MODE"])
           self.eps_angle_armed = bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_STEERING"])
+          self.eps_angle_out = int(cp.vl["EPS_CAL_STATUS"]["ANGLE_OUT"])
         # Debounce 0x6A4 ANGLE_FAULT for 3 frames (30-60 ms) to ignore 1-frame MADS re-arm transients
         if bool(cp.vl["EPS_CAL_STATUS"]["ANGLE_FAULT"]):
           self.angle_fault_cnt = min(self.angle_fault_cnt + 1, 10)

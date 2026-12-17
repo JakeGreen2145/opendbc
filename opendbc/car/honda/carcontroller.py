@@ -123,6 +123,8 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
     self.last_torque = 0.0
     self.last_angle = 0.0
     self.angle_trim = 0.0
+    self.was_moving = False
+    self.standstill_reset_frames = 0
     self.angle_l210 = bool(CP.flags & HondaFlags.NIDEC_ANGLE_L210)
     self.brake_max = self.params.NIDEC_ACCORD_9G_BRAKE_MAX if CP.carFingerprint == CAR.HONDA_ACCORD_9G else self.params.NIDEC_BRAKE_MAX
     self.e4_counter = 0
@@ -178,22 +180,36 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
 
     # Send steering command.
     if self.angle_l210:
+      # 3-frame (30 ms) 0x0D pulse when coming to a stop: zeroes 15bD's residual integrator (eliminates
+      # standstill dry-tire jitter) while keeping STOCK_LKAS_GAIN ~98% ready for stop-sign launches.
+      if CS.out.vEgo > 0.3:
+        self.was_moving = True
+        self.standstill_reset_frames = 0
+      elif CS.out.vEgo < 0.15 and self.was_moving:
+        self.was_moving = False
+        self.standstill_reset_frames = 3
+      standstill_pulse = self.standstill_reset_frames > 0
+      if standstill_pulse:
+        self.standstill_reset_frames -= 1
+
       # Auto-recover if EPS soft-rebooted back to ACTIVE_MODE==0: 15bD requires ~630 ms
       # of 0x0D standby to re-latch Angle Mode (mod=1), otherwise MADS 0x4C deadlocks in rsn=2.
-      eff_lat_active = bool(CC.latActive) and not (CS.eps_cal_seen and CS.eps_active_mode == 0)
+      eff_lat_active = bool(CC.latActive) and not (CS.eps_cal_seen and CS.eps_active_mode == 0) and not standstill_pulse
       act_angle = float(CS.out.steeringAngleDeg)
       if eff_lat_active:
-        # Only snap last_angle directly to actual angle while EPS angle loop is NOT armed
-        # (re-arming / EPS override). While armed & sending 0x4C, NEVER snap on a 1-frame
-        # steeringPressed spike — 15bD's rate-limit monitor (0x377C4) faults rsn=4 on >3.5 deg jumps.
-        if CS.eps_cal_seen and not CS.eps_angle_armed:
+        # Snap last_angle immediately when EPS angle loop is disarmed OR in confirmed driver override
+        # (ANGLE_OUT==0 while steeringPressed: FUN_00037602 resets the rate-fault counter so zero rsn=4).
+        # Never snap on a 1-frame steeringPressed buzz blip while ANGLE_OUT != 0.
+        eps_override = CS.eps_cal_seen and CS.eps_angle_out == 0 and CS.out.steeringPressed
+        if (CS.eps_cal_seen and not CS.eps_angle_armed) or eps_override:
           self.angle_trim = 0.0
           self.last_angle = act_angle
         else:
-          # Fast enough for low-speed intersection turns (100 deg/s @ 0.5 m/s), smooth 30 deg/s >= 10 m/s
-          max_step = float(np.interp(CS.out.vEgo, [0.5, 4.0, 10.0], [1.0, 0.50, 0.30]))
+          # Match 15bD's 0x37934 slew (167 deg/s <=8 m/s) while staying well below 0x377C4 fault limits
+          # (352/220/88 deg/s @ 5/10/15 m/s) so turns and post-turn unwinds never lag behind.
+          max_step = float(np.interp(CS.out.vEgo, [5.0, 10.0, 15.0], [2.2, 1.0, 0.45]))
           if CS.out.vEgo < 0.3 or CS.out.steeringPressed:
-            # Smoothly track actual steering angle at standstill or driver torque without tripping rsn=4
+            # Smoothly track actual steering angle at standstill or light driver touch without tripping rsn=4
             self.angle_trim = 0.0
             target_angle = act_angle
           else:
@@ -207,15 +223,15 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
                 self.angle_trim *= 0.995
             else:
               self.angle_trim *= 0.95
-            # Bound target within +-20 deg of actual wheel angle so 0xE4 never runs 40 deg ahead
-            # and winds 6a4_out up to 27k into fast anti-stall / R3 brownout soft-reboot.
-            target_angle = float(np.clip(actuators.steeringAngleDeg + self.angle_trim, act_angle - 20.0, act_angle + 20.0))
+            # Allow +-50 deg lead at low speed (full 6a4_out authority into tight turns), tapering to +-20 deg >=10 m/s
+            max_lead = float(np.interp(CS.out.vEgo, [5.0, 10.0], [50.0, 20.0]))
+            target_angle = float(np.clip(actuators.steeringAngleDeg + self.angle_trim, act_angle - max_lead, act_angle + max_lead))
           self.last_angle = float(rate_limit(target_angle, self.last_angle, -max_step, max_step))
       else:
         self.angle_trim = 0.0
         self.last_angle = act_angle
-      # Enable V13-BOOST Lever A (0xC1) above 3 m/s for full curve authority
-      boost_d3 = 0xC1 if (eff_lat_active and CS.out.vEgo > 3.0) else 0x00
+      # Enable V13-BOOST Lever A (0xC1) at all moving speeds (>=0.3 m/s) so held-angle derate never chokes slow turns
+      boost_d3 = 0xC1 if (eff_lat_active and CS.out.vEgo >= 0.3) else 0x00
       can_sends.append(hondacan.create_l210_angle_control(self.CAN.lkas, self.last_angle, eff_lat_active, self.e4_counter, boost_d3=boost_d3))
       self.e4_counter = (self.e4_counter + 1) & 3
     else:

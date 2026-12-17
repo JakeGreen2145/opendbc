@@ -60,30 +60,45 @@ class TestAccord9G(unittest.TestCase):
     self.assertEqual(frames[0x30C][:3], bytes(3))  # PCM speed and gas
     self.assertGreater(actuators.steeringAngleDeg, 0.)
     self.assertLess(actuators.steeringAngleDeg, cc.actuators.steeringAngleDeg)
-    # Above 3 m/s Lever A (0xC1) turns on; below 3 m/s Lever A stays off (0x00)
+    # Lever A (0xC1) active at all moving speeds (>= 0.3 m/s)
     self.assertEqual(frames[0xE4][2:4], b'\x4c\xc1')
-    # Large desired angle is bounded within +-20 deg of actual angle (prevents windup / R3 brownout)
+    # At low speed (2 m/s), lead is bounded to +-50 deg and Lever A stays ON (0xC1)
     self.ci.CS.out.vEgo = 2.0
     self.ci.CS.out.steeringAngleDeg = -20.0
     self.ci.CS.eps_cal_seen = True
     self.ci.CS.eps_active_mode = 1
     self.ci.CS.eps_angle_armed = True
-    cc.actuators.steeringAngleDeg = -90.0
-    for i in range(60):
+    self.ci.CS.eps_angle_out = 10000
+    cc.actuators.steeringAngleDeg = -110.0
+    for i in range(40):
       actuators, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), (12 + i) * 10_000_000)
-    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\x00')
-    self.assertAlmostEqual(actuators.steeringAngleDeg, -40.0, places=2)
-    # Single-frame steeringPressed spike while armed must rate-limit smoothly (never jump >max_step & trip rsn=4)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\xc1')
+    self.assertAlmostEqual(actuators.steeringAngleDeg, -70.0, places=2)
+    # Single-frame steeringPressed spike while ANGLE_OUT != 0 must rate-limit smoothly (<= 2.2 deg, no rsn=4)
     prev_ang = actuators.steeringAngleDeg
     self.ci.CS.out.steeringPressed = True
-    actuators, _ = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 730_000_000)
-    self.assertLessEqual(abs(actuators.steeringAngleDeg - prev_ang), 1.05)
+    actuators, _ = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 530_000_000)
+    self.assertLessEqual(abs(actuators.steeringAngleDeg - prev_ang), 2.25)
+    # Confirmed EPS driver override (ANGLE_OUT == 0 while steeringPressed) snaps immediately to actual angle
+    self.ci.CS.eps_angle_out = 0
+    self.ci.CS.out.steeringAngleDeg = 5.0
+    actuators, _ = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 540_000_000)
+    self.assertAlmostEqual(actuators.steeringAngleDeg, 5.0, places=2)
     self.ci.CS.out.steeringPressed = False
+    self.ci.CS.eps_angle_out = 5000
+    # Coming to a stop (<0.15 m/s) triggers a 3-frame 0x0D integrator-reset pulse, then returns to 0x4C
+    self.ci.CS.out.vEgo = 0.0
+    for j in range(3):
+      _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), (55 + j) * 10_000_000)
+      self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
+    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 580_000_000)
+    self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[2:4], b'\x4c\x00')
     # If EPS soft-reboots to ACTIVE_MODE==0, controller sends 0x0D standby to auto-recover
+    self.ci.CS.out.vEgo = 5.0
     self.ci.CS.eps_active_mode = 0
-    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 740_000_000)
+    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 590_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
     self.ci.CS.eps_active_mode = 1
     self.ci.CS.eps_angle_armed = True
-    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 750_000_000)
+    _, sends = self.ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 600_000_000)
     self.assertEqual(next(data for addr, data, _ in sends if addr == 0xE4)[:4], b'\x00\x00\x0d\x00')
